@@ -1,0 +1,63 @@
+services:
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: dev-sql
+    environment:
+      ACCEPT_EULA: "Y"
+      SA_PASSWORD: ${SA_PASSWORD}          # pull from .env
+    ports:
+      - "1433:1433"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -lc 'echo > /dev/tcp/127.0.0.1/1433'"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    # Persist database files across rebuilds
+    volumes:
+      - sql-data:/var/opt/mssql
+
+  db-seed:
+    # Lightweight runner that has sqlcmd; runs once and exits
+    image: mcr.microsoft.com/mssql-tools
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./sql:/seed:ro
+    environment:
+      SA_PASSWORD: ${SA_PASSWORD}           # available to the shell inside the container
+    entrypoint: >
+      bash -lc "
+      echo 'Waiting for SQL Server...';
+      until /opt/mssql-tools/bin/sqlcmd -S db -U sa -P \"$$SA_PASSWORD\" -Q 'SELECT 1' >/dev/null 2>&1; do
+        sleep 2;
+      done;
+      echo 'Seeding...';
+      /opt/mssql-tools/bin/sqlcmd -S db -U sa -P \"$$SA_PASSWORD\" -i /seed/01-create-db.sql;
+      /opt/mssql-tools/bin/sqlcmd -S db -U sa -P \"$$SA_PASSWORD\" -i /seed/02-seed.sql;
+      echo 'Seed done.'"
+
+  app:
+    build:
+      context: .
+      dockerfile: .devcontainer/Dockerfile
+    container_name: dev-app
+    command: sleep infinity
+    volumes:
+      - ./:/workspaces/app
+    working_dir: /workspaces/app
+    environment:
+      # Used by the ASP.NET Core app (see appsettings.json)
+      ConnectionStrings__Default: "Server=db;Database=SampleDb;User Id=sa;Password=${SA_PASSWORD};TrustServerCertificate=true"
+      ASPNETCORE_ENVIRONMENT: "Development"
+      ASPNETCORE_URLS: "http://0.0.0.0:5000"
+    ports:
+      - "5000:5000"
+    depends_on:
+      db:
+        condition: service_started
+      db-seed:
+        condition: service_started
+
+volumes:
+  sql-data:
